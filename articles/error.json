@@ -1,0 +1,9 @@
+{
+  "id": "error",
+  "title": "ERROR",
+  "source": "easter-egg",
+  "originalUrl": "",
+  "contentHtml": "<div style='text-align:center;padding:35px 15px;font-family:monospace;background:#111;color:#eee;min-height:70vh'><h1 style='color:#ff3333;font-size:42px'>FATAL ERROR</h1><h2>LA PÁGINA HA DEJADO DE VIVIR</h2><p>Se ha producido un error inesperado e irrecuperable.</p><hr><p>Estado del sistema: <span style='color:red'>MUERTO</span></p><p>Estado de la página: SIN SIGNOS DE VIDA</p><p>Respuesta del servidor: NINGUNA</p><p>Contenido restante: 0 bytes</p><br><h2 style='color:#ff3333'>NO SE PUDO RECUPERAR ESTA PÁGINA</h2><p>Esta página ha dejado de funcionar en tu dispositivo.</p><p>Reiniciar no servirá de nada.</p><br><p style='color:#777'>Código de error: PVZ-000-DEAD</p><p style='color:#555'>PvZ Mega Wiki | Fin de la transmisión</p></div>",
+  "images": [],
+  "lastUpdated": "2026-12-30"
+}
