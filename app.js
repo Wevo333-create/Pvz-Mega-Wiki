@@ -1,258 +1,224 @@
 
+const CATALOG_URL = "./articles/catalog.json";
+
+const WIKIS = {
+  gg: {
+    name: "Plants vs. Zombies Wiki",
+    api: "https://plantsvszombies.wiki.gg/api.php",
+    source: "wiki.gg"
+  },
+  fandom: {
+    name: "PvZ Character Creator Wiki",
+    api: "https://pvzcc.fandom.com/api.php",
+    source: "fandom"
+  }
+};
+
 const result = document.getElementById("article-result");
 
 const buttons = {
-    all: document.getElementById("random-all"),
-    gg: document.getElementById("random-gg"),
-    fandom: document.getElementById("random-fandom")
+  all: document.getElementById("random-all"),
+  gg: document.getElementById("random-gg"),
+  fandom: document.getElementById("random-fandom")
 };
 
 let catalog = [];
 
-const WIKI_NAMES = {
-    gg: "Plants vs. Zombies Wiki (wiki.gg)",
-    fandom: "PvZ Character Creator Wiki (Fandom)"
-};
-
 async function loadCatalog() {
-    try {
-        const response = await fetch("articles/catalog.json");
+  try {
+    const response = await fetch(CATALOG_URL);
 
-        if (!response.ok) {
-            throw new Error("No se pudo cargar el catálogo.");
-        }
-
-        const data = await response.json();
-        catalog = Array.isArray(data.articles) ? data.articles : [];
-
-    } catch (error) {
-        console.error(error);
-        catalog = [];
+    if (!response.ok) {
+      throw new Error("No se pudo cargar el catálogo.");
     }
+
+    const data = await response.json();
+    catalog = Array.isArray(data.articles) ? data.articles : [];
+  } catch (error) {
+    console.warn("Catálogo no disponible:", error);
+    catalog = [];
+  }
 }
 
 function showMessage(title, message) {
-    result.replaceChildren();
+  result.innerHTML = "";
 
-    const heading = document.createElement("h3");
-    heading.textContent = title;
+  const heading = document.createElement("h3");
+  heading.textContent = title;
 
-    const paragraph = document.createElement("p");
-    paragraph.textContent = message;
+  const paragraph = document.createElement("p");
+  paragraph.textContent = message;
 
-    result.append(heading, paragraph);
+  result.append(heading, paragraph);
 }
 
-function sanitizeArticle(html) {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, "text/html");
+function cleanHTML(html) {
+  const documentHTML = new DOMParser().parseFromString(
+    html,
+    "text/html"
+  );
 
-    doc.querySelectorAll(
-        "script, iframe, object, embed, form, base, meta, link, svg"
-    ).forEach(element => element.remove());
+  documentHTML.querySelectorAll(
+    "script, iframe, object, embed, form"
+  ).forEach(element => element.remove());
 
-    doc.querySelectorAll("*").forEach(element => {
-        [...element.attributes].forEach(attribute => {
-            const name = attribute.name.toLowerCase();
-            const value = attribute.value.trim();
-
-            if (
-                name.startsWith("on") ||
-                name === "srcdoc" ||
-                name === "srcset"
-            ) {
-                element.removeAttribute(attribute.name);
-            }
-
-            if (name === "style") {
-                const style = value.toLowerCase();
-
-                if (
-                    style.includes("javascript:") ||
-                    style.includes("expression(") ||
-                    style.includes("@import") ||
-                    style.includes("url(")
-                ) {
-                    element.removeAttribute("style");
-                }
-            }
-
-            if (name === "href" || name === "src") {
-                const lower = value.toLowerCase();
-
-                if (
-                    lower.startsWith("javascript:") ||
-                    lower.startsWith("data:") ||
-                    lower.startsWith("vbscript:")
-                ) {
-                    element.removeAttribute(attribute.name);
-                }
-            }
-        });
+  documentHTML.querySelectorAll("*").forEach(element => {
+    [...element.attributes].forEach(attribute => {
+      if (attribute.name.toLowerCase().startsWith("on")) {
+        element.removeAttribute(attribute.name);
+      }
     });
+  });
 
-    return doc;
+  return documentHTML.body.innerHTML;
 }
 
-function findLocalArticle(title, source) {
-    return catalog.find(article =>
-        article.title?.toLowerCase() === title.toLowerCase() &&
-        article.source === source
-    );
+function showArticle(article) {
+  result.innerHTML = "";
+
+  const heading = document.createElement("h2");
+  heading.textContent = article.title || "Artículo sin título";
+  result.appendChild(heading);
+
+  const content = document.createElement("div");
+  content.className = "article-content";
+  content.innerHTML = cleanHTML(article.contentHtml || "");
+  result.appendChild(content);
+
+  if (article.originalUrl) {
+    const source = document.createElement("p");
+    const link = document.createElement("a");
+
+    link.href = article.originalUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Consultar artículo original";
+
+    source.appendChild(link);
+    result.appendChild(source);
+  }
 }
 
-function prepareLinks(doc) {
-    doc.querySelectorAll("a[href]").forEach(link => {
-        let url;
-
-        try {
-            url = new URL(link.getAttribute("href"), location.href);
-        } catch {
-            link.removeAttribute("href");
-            return;
-        }
-
-        let source = null;
-
-        if (url.hostname.endsWith("wiki.gg")) {
-            source = "gg";
-        } else if (url.hostname.endsWith("fandom.com")) {
-            source = "fandom";
-        }
-
-        if (source) {
-            const title = decodeURIComponent(
-                url.pathname.split("/wiki/")[1] || ""
-            ).replaceAll("_", " ");
-
-            const localArticle = findLocalArticle(title, source);
-
-            if (localArticle) {
-                link.href = "?article=" +
-                    encodeURIComponent(localArticle.id);
-            } else {
-                link.removeAttribute("href");
-                link.title = "Este artículo todavía no está incorporado.";
-                link.setAttribute("aria-disabled", "true");
-            }
-        } else if (url.origin !== location.origin) {
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-        }
-    });
+async function showLocalArticle(article) {
+  showArticle(article);
 }
 
-async function openArticle(id) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-        showMessage("Error", "El identificador del artículo no es válido.");
-        return;
-    }
+async function getRandomFromWiki(wiki) {
+  const randomURL = new URL(wiki.api);
 
-    showMessage("Cargando artículo...", "Buscando contenido local.");
+  randomURL.search = new URLSearchParams({
+    action: "query",
+    list: "random",
+    rnnamespace: "0",
+    rnlimit: "1",
+    format: "json",
+    origin: "*"
+  });
 
-    try {
-        const response = await fetch(
-            "articles/" + encodeURIComponent(id) + ".json"
-        );
+  const randomResponse = await fetch(randomURL);
+  if (!randomResponse.ok) throw new Error("Error al buscar artículo.");
 
-        if (!response.ok) {
-            throw new Error("No se encontró el archivo del artículo.");
-        }
+  const randomData = await randomResponse.json();
+  const page = randomData.query?.random?.[0];
 
-        const article = await response.json();
+  if (!page) throw new Error("No se encontró ningún artículo.");
 
-        if (!article.title || typeof article.contentHtml !== "string") {
-            throw new Error("El archivo del artículo está incompleto.");
-        }
+  const articleURL = new URL(wiki.api);
 
-        const doc = sanitizeArticle(article.contentHtml);
-        prepareLinks(doc);
+  articleURL.search = new URLSearchParams({
+    action: "parse",
+    page: page.title,
+    prop: "text|displaytitle",
+    format: "json",
+    origin: "*"
+  });
 
-        result.replaceChildren();
+  const articleResponse = await fetch(articleURL);
+  if (!articleResponse.ok) throw new Error("Error al cargar artículo.");
 
-        const heading = document.createElement("h2");
-        heading.textContent = article.title;
+  const articleData = await articleResponse.json();
 
-        const content = document.createElement("div");
-        content.className = "wiki-article";
-        content.append(...doc.body.childNodes);
+  if (!articleData.parse) {
+    throw new Error("El artículo no está disponible.");
+  }
 
-        result.append(heading, content);
-
-        if (article.originalUrl) {
-            const source = document.createElement("p");
-            source.textContent = "Fuente original: ";
-
-            const link = document.createElement("a");
-            link.href = article.originalUrl;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            link.textContent = "Consultar artículo original";
-
-            source.append(link);
-            result.append(source);
-        }
-
-    } catch (error) {
-        showMessage("No se pudo cargar el artículo", error.message);
-    }
+  showArticle({
+    title: articleData.parse.title,
+    contentHtml: articleData.parse.text["*"],
+    originalUrl: page.pageid
+      ? wiki.api.replace("/api.php", "/wiki/") +
+        encodeURIComponent(page.title.replace(/ /g, "_"))
+      : ""
+  });
 }
 
-function getRandomArticle(source) {
-    const available = catalog.filter(article =>
-        article.source === source ||
-        source === "all" && (
-            article.source === "gg" ||
-            article.source === "fandom"
-        )
-    );
+async function getRandomArticle(source) {
+  showMessage("Buscando artículo...", "Espera un momento.");
 
-    if (available.length === 0) {
-        showMessage(
-            "Todavía no hay artículos",
-            "El catálogo está vacío. Los artículos se incorporarán cuando estén preparados."
-        );
-        return;
-    }
-
-    const selected =
-        available[Math.floor(Math.random() * available.length)];
-
-    location.href = "?article=" + encodeURIComponent(selected.id);
-}
-
-if (buttons.all) {
-    buttons.all.addEventListener("click", () =>
-        getRandomArticle("all")
-    );
-}
-
-if (buttons.gg) {
-    buttons.gg.addEventListener("click", () =>
-        getRandomArticle("gg")
-    );
-}
-
-if (buttons.fandom) {
-    buttons.fandom.addEventListener("click", () =>
-        getRandomArticle("fandom")
-    );
-}
-
-async function startWiki() {
+  try {
     await loadCatalog();
 
-    const params = new URLSearchParams(location.search);
-    const articleId = params.get("article");
+    let available = catalog;
 
-    if (articleId) {
-        await openArticle(articleId);
-    } else {
-        showMessage(
-            "Bienvenido a PvZ Mega Wiki",
-            "La enciclopedia está en construcción. Próximamente habrá artículos disponibles."
-        );
+    if (source !== "all") {
+      available = catalog.filter(article =>
+        String(article.source || "").toLowerCase().includes(source)
+      );
     }
+
+    if (available.length > 0) {
+      const article = available[
+        Math.floor(Math.random() * available.length)
+      ];
+
+      showLocalArticle(article);
+      return;
+    }
+
+    const wiki = source === "all"
+      ? (Math.random() < 0.5 ? WIKIS.gg : WIKIS.fandom)
+      : WIKIS[source];
+
+    await getRandomFromWiki(wiki);
+
+  } catch (error) {
+    console.error(error);
+
+    showMessage(
+      "No se pudo cargar el artículo",
+      "Puede que la wiki no permita la conexión o que haya un problema de internet. Inténtalo de nuevo."
+    );
+  }
 }
 
-startWiki();
+buttons.all?.addEventListener("click", () => {
+  getRandomArticle("all");
+});
+
+buttons.gg?.addEventListener("click", () => {
+  getRandomArticle("gg");
+});
+
+buttons.fandom?.addEventListener("click", () => {
+  getRandomArticle("fandom");
+});
+
+// Artículo de prueba: abrir con ?article=error
+async function loadErrorTest() {
+  const params = new URLSearchParams(window.location.search);
+
+  if (params.get("article") !== "error") return;
+
+  try {
+    const response = await fetch("./articles/error.json");
+    if (!response.ok) throw new Error("No se encontró el archivo.");
+
+    const article = await response.json();
+    showArticle(article);
+  } catch (error) {
+    showMessage("ERROR", "No se pudo cargar el artículo de prueba.");
+  }
+}
+
+loadCatalog();
+loadErrorTest();
