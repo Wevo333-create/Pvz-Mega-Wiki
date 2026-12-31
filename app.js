@@ -36,6 +36,12 @@ async function loadCatalog() {
 
     const data = await response.json();
     catalog = Array.isArray(data.articles) ? data.articles : [];
+
+    // El artículo de prueba nunca participa en los aleatorios.
+    catalog = catalog.filter(article =>
+      article.id !== "error" &&
+      article.source !== "easter-egg"
+    );
   } catch (error) {
     console.warn("Catálogo no disponible:", error);
     catalog = [];
@@ -54,8 +60,205 @@ function showMessage(title, message) {
   result.append(heading, paragraph);
 }
 
-// Convierte las rutas de imágenes en direcciones completas,
-// elimina enlaces del contenido y limpia elementos peligrosos.
+// Convierte una dirección de imagen en una URL HTTP o HTTPS válida.
+function resolveImageURL(source, baseUrl) {
+  if (!source || typeof source !== "string") return "";
+
+  source = source.trim();
+
+  if (
+    !source ||
+    source.startsWith("data:") ||
+    source.startsWith("blob:") ||
+    source.startsWith("javascript:")
+  ) {
+    return "";
+  }
+
+  try {
+    const url = new URL(source, baseUrl);
+
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      return "";
+    }
+
+    return url.href;
+  } catch (error) {
+    return "";
+  }
+}
+
+// Procesa las diferentes variantes de srcset.
+function cleanSrcset(srcset, baseUrl) {
+  if (!srcset || typeof srcset !== "string") return "";
+
+  const candidates = [];
+
+  for (const item of srcset.split(",")) {
+    const parts = item.trim().split(/\s+/);
+
+    if (!parts[0]) continue;
+
+    const url = resolveImageURL(parts[0], baseUrl);
+
+    if (!url) continue;
+
+    const descriptor = parts[1] || "";
+
+    if (
+      descriptor &&
+      !/^\d+(\.\d+)?[wx]$/.test(descriptor)
+    ) {
+      continue;
+    }
+
+    candidates.push({
+      url,
+      descriptor
+    });
+  }
+
+  return candidates
+    .map(item =>
+      item.url + (item.descriptor ? " " + item.descriptor : "")
+    )
+    .join(", ");
+}
+
+// Obtiene una dirección útil de srcset.
+function bestSrcsetURL(srcset, baseUrl) {
+  const cleaned = cleanSrcset(srcset, baseUrl);
+
+  if (!cleaned) return "";
+
+  const candidates = cleaned.split(",").map(item => {
+    const parts = item.trim().split(/\s+/);
+
+    return {
+      url: parts[0],
+      descriptor: parts[1] || "",
+      weight: parseFloat(parts[1]) || 1
+    };
+  });
+
+  candidates.sort((a, b) => b.weight - a.weight);
+
+  return candidates[0]?.url || "";
+}
+
+// Conserva únicamente propiedades CSS permitidas.
+function cleanStyle(styleText, baseUrl) {
+  if (!styleText) return "";
+
+  const temporary = document.createElement("div");
+  temporary.style.cssText = styleText;
+
+  const allowedProperties = [
+    "color",
+    "background-color",
+    "background-image",
+    "display",
+    "position",
+    "width",
+    "height",
+    "min-width",
+    "max-width",
+    "min-height",
+    "max-height",
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "border",
+    "border-color",
+    "border-width",
+    "border-style",
+    "border-radius",
+    "text-align",
+    "vertical-align",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "font-family",
+    "line-height",
+    "text-decoration",
+    "white-space",
+    "overflow",
+    "overflow-x",
+    "overflow-y",
+    "object-fit",
+    "object-position",
+    "float",
+    "clear",
+    "flex",
+    "flex-direction",
+    "flex-wrap",
+    "align-items",
+    "justify-content",
+    "gap",
+    "grid-template-columns",
+    "box-sizing"
+  ];
+
+  const output = document.createElement("div");
+
+  for (let i = 0; i < temporary.style.length; i++) {
+    const property = temporary.style[i].toLowerCase();
+
+    if (!allowedProperties.includes(property)) continue;
+
+    let value = temporary.style.getPropertyValue(property).trim();
+
+    if (
+      /expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding/i.test(value)
+    ) {
+      continue;
+    }
+
+    if (property === "background-image") {
+      let invalid = false;
+
+      value = value.replace(
+        /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+        (match, doubleQuoted, singleQuoted, unquoted) => {
+          const raw = doubleQuoted || singleQuoted || unquoted;
+          const url = resolveImageURL(raw.trim(), baseUrl);
+
+          if (!url) {
+            invalid = true;
+            return "";
+          }
+
+          return 'url("' + url.replace(/["\\]/g, "\\$&") + '")';
+        }
+      );
+
+      if (invalid) continue;
+
+      if (
+        !value ||
+        (!/url\(/i.test(value) &&
+         !/^(none|linear-gradient|radial-gradient|repeating-linear-gradient|repeating-radial-gradient)/i.test(value))
+      ) {
+        continue;
+      }
+    } else if (/url\s*\(/i.test(value)) {
+      continue;
+    }
+
+    output.style.setProperty(property, value);
+  }
+
+  return output.getAttribute("style") || "";
+}
+
+// Limpia el HTML y recupera imágenes.
 function cleanHTML(html, baseUrl) {
   const parsed = new DOMParser().parseFromString(
     html,
@@ -63,54 +266,98 @@ function cleanHTML(html, baseUrl) {
   );
 
   parsed.querySelectorAll(
-    "script, iframe, object, embed, form, input, button, link, meta"
+    "script, iframe, object, embed, form, input, button, link, meta, style"
   ).forEach(element => element.remove());
 
-  // Recuperar imágenes que utilizan carga diferida.
+  // Procesar las fuentes de imágenes de los elementos picture.
+  parsed.querySelectorAll("picture source").forEach(source => {
+    const originalSrcset =
+      source.getAttribute("data-srcset") ||
+      source.getAttribute("srcset") ||
+      "";
+
+    const cleaned = cleanSrcset(originalSrcset, baseUrl);
+
+    if (cleaned) {
+      source.setAttribute("srcset", cleaned);
+    } else {
+      source.remove();
+    }
+
+    source.removeAttribute("data-srcset");
+    source.removeAttribute("src");
+  });
+
+  // Procesar todas las imágenes.
   parsed.querySelectorAll("img").forEach(img => {
     const possibleSources = [
       img.getAttribute("data-src"),
       img.getAttribute("data-original"),
       img.getAttribute("data-lazy-src"),
+      img.getAttribute("data-url"),
       img.getAttribute("src")
     ];
 
     let validSource = "";
 
     for (const source of possibleSources) {
-      if (!source || source.startsWith("data:")) continue;
+      validSource = resolveImageURL(source, baseUrl);
 
-      try {
-        const url = new URL(source, baseUrl);
+      if (validSource) break;
+    }
 
-        if (url.protocol === "https:" || url.protocol === "http:") {
-          validSource = url.href;
-          break;
-        }
-      } catch (error) {
-        continue;
-      }
+    const originalSrcset =
+      img.getAttribute("data-srcset") ||
+      img.getAttribute("srcset") ||
+      "";
+
+    const cleanedSrcset = cleanSrcset(
+      originalSrcset,
+      baseUrl
+    );
+
+    if (!validSource && cleanedSrcset) {
+      validSource = bestSrcsetURL(cleanedSrcset, baseUrl);
+    }
+
+    const picture = img.closest("picture");
+
+    const pictureHasSource = picture
+      ? Array.from(picture.querySelectorAll("source"))
+          .some(source => Boolean(source.getAttribute("srcset")))
+      : false;
+
+    if (!validSource && !pictureHasSource) {
+      img.remove();
+      return;
     }
 
     if (validSource) {
       img.setAttribute("src", validSource);
-      img.setAttribute("loading", "lazy");
-      img.setAttribute("decoding", "async");
-      img.removeAttribute("srcset");
-      img.removeAttribute("data-src");
-      img.removeAttribute("data-original");
-      img.removeAttribute("data-lazy-src");
-    } else {
-      img.remove();
     }
+
+    if (cleanedSrcset) {
+      img.setAttribute("srcset", cleanedSrcset);
+    }
+
+    img.setAttribute("loading", "lazy");
+    img.setAttribute("decoding", "async");
+
+    [
+      "data-src",
+      "data-original",
+      "data-lazy-src",
+      "data-url",
+      "data-srcset"
+    ].forEach(attribute => img.removeAttribute(attribute));
   });
 
-  // Quitar todos los hipervínculos y conservar sus textos e imágenes.
+  // Eliminar enlaces del contenido sin borrar sus textos ni imágenes.
   parsed.querySelectorAll("a").forEach(link => {
     link.replaceWith(...Array.from(link.childNodes));
   });
 
-  // Eliminar atributos peligrosos y los que permiten navegación.
+  // Limpiar atributos de los elementos.
   const allowedAttributes = [
     "class",
     "alt",
@@ -123,8 +370,13 @@ function cleanHTML(html, baseUrl) {
     "lang",
     "dir",
     "src",
+    "srcset",
+    "sizes",
     "loading",
-    "decoding"
+    "decoding",
+    "style",
+    "media",
+    "type"
   ];
 
   parsed.body.querySelectorAll("*").forEach(element => {
@@ -134,23 +386,53 @@ function cleanHTML(html, baseUrl) {
       if (
         name.startsWith("on") ||
         name.startsWith("data-") ||
-        name === "style" ||
         name === "href" ||
-        name === "srcset" ||
+        name === "srcdoc" ||
         !allowedAttributes.includes(name)
       ) {
         element.removeAttribute(attribute.name);
       }
     }
 
-    // Las imágenes solo pueden cargar recursos HTTP o HTTPS.
+    // Limpiar estilos sin conservar propiedades peligrosas.
+    if (element.hasAttribute("style")) {
+      const cleanedStyle = cleanStyle(
+        element.getAttribute("style"),
+        baseUrl
+      );
+
+      if (cleanedStyle) {
+        element.setAttribute("style", cleanedStyle);
+      } else {
+        element.removeAttribute("style");
+      }
+    }
+
+    // Comprobar las direcciones de imágenes.
     if (element.tagName === "IMG") {
       const src = element.getAttribute("src");
 
-      if (
-        !src ||
-        (!src.startsWith("https://") && !src.startsWith("http://"))
-      ) {
+      if (src) {
+        const valid = resolveImageURL(src, baseUrl);
+
+        if (valid) {
+          element.setAttribute("src", valid);
+        } else {
+          element.remove();
+        }
+      }
+    }
+
+    // Comprobar las fuentes de imágenes.
+    if (element.tagName === "SOURCE") {
+      const srcset = cleanSrcset(
+        element.getAttribute("srcset"),
+        baseUrl
+      );
+
+      if (srcset) {
+        element.setAttribute("srcset", srcset);
+      } else {
         element.remove();
       }
     }
@@ -169,11 +451,15 @@ function getWikiBase(source) {
   return WIKIS.gg.base;
 }
 
-function showArticle(article, baseUrl = getWikiBase(article.source)) {
+function showArticle(
+  article,
+  baseUrl = getWikiBase(article.source)
+) {
   result.innerHTML = "";
 
   const heading = document.createElement("h2");
   heading.textContent = article.title || "Artículo sin título";
+
   result.appendChild(heading);
 
   const content = document.createElement("div");
@@ -186,7 +472,7 @@ function showArticle(article, baseUrl = getWikiBase(article.source)) {
 
   result.appendChild(content);
 
-  // La referencia original es el único enlace externo del artículo.
+  // Referencia original: único enlace externo del artículo.
   if (article.originalUrl) {
     const source = document.createElement("p");
     source.className = "article-source";
@@ -206,6 +492,7 @@ async function showLocalArticle(article) {
   showArticle(article);
 }
 
+// Obtiene un artículo aleatorio de una wiki.
 async function getRandomFromWiki(wiki) {
   const randomURL = new URL(wiki.api);
 
@@ -257,12 +544,12 @@ async function getRandomFromWiki(wiki) {
     "/wiki/" +
     encodeURIComponent(page.title.replace(/ /g, "_"));
 
-  showArticle({
+  return {
     title: articleData.parse.title,
     source: wiki.source,
     contentHtml: articleData.parse.text["*"],
     originalUrl
-  }, wiki.base);
+  };
 }
 
 async function getRandomArticle(source) {
@@ -284,6 +571,7 @@ async function getRandomArticle(source) {
       );
     }
 
+    // Primero se buscan artículos almacenados localmente.
     if (available.length > 0) {
       const article = available[
         Math.floor(Math.random() * available.length)
@@ -293,15 +581,38 @@ async function getRandomArticle(source) {
       return;
     }
 
-    const wiki = source === "all"
-      ? (Math.random() < 0.5 ? WIKIS.gg : WIKIS.fandom)
-      : WIKIS[source];
+    // Si no hay artículos locales, consultar las APIs.
+    if (source === "all") {
+      const results = await Promise.allSettled([
+        getRandomFromWiki(WIKIS.gg),
+        getRandomFromWiki(WIKIS.fandom)
+      ]);
+
+      const articles = results
+        .filter(item => item.status === "fulfilled")
+        .map(item => item.value);
+
+      if (articles.length === 0) {
+        throw new Error("Ninguna wiki pudo proporcionar un artículo.");
+      }
+
+      const selected = articles[
+        Math.floor(Math.random() * articles.length)
+      ];
+
+      showArticle(selected, getWikiBase(selected.source));
+      return;
+    }
+
+    const wiki = WIKIS[source];
 
     if (!wiki) {
       throw new Error("Fuente desconocida.");
     }
 
-    await getRandomFromWiki(wiki);
+    const article = await getRandomFromWiki(wiki);
+
+    showArticle(article, wiki.base);
 
   } catch (error) {
     console.error(error);
@@ -313,6 +624,7 @@ async function getRandomArticle(source) {
   }
 }
 
+// Botones aleatorios.
 buttons.all?.addEventListener("click", () => {
   getRandomArticle("all");
 });
@@ -339,6 +651,7 @@ async function loadErrorTest() {
     }
 
     const article = await response.json();
+
     showArticle(article, WIKIS.gg.base);
 
   } catch (error) {
